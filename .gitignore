@@ -1,0 +1,11 @@
+.dart_tool/
+.packages
+build/
+dist/
+*.ipa
+*.sha256
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Generated.xcconfig
+.DS_Store
+Thumbs.db

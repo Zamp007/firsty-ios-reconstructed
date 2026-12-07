@@ -1,0 +1,106 @@
+name: Firsty iOS Unsigned Release IPA (GBox Ready)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag da Release (ex: v2.0.0)'
+        required: true
+        default: 'v2.0.0'
+        type: string
+      publish_release:
+        description: 'Publicar GitHub Release automaticamente com a IPA anexada'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Firsty Unsigned IPA (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Fresh Flutter iOS Xcode Skeleton
+        run: |
+          rm -rf ios
+          flutter create --platforms=ios --org com.firsty --project-name bamboo_connected .
+          rm -f test/widget_test.dart
+          git checkout -- pubspec.yaml lib/ test/ README.md || true
+
+      - name: Integrate Firsty Native eSIM & LiveActivity Bridges
+        run: |
+          POD_RUBY="$(head -n 1 "$(which pod)" | sed 's/^#!//')"
+          if $POD_RUBY -e "require 'xcodeproj'" 2>/dev/null; then
+            $POD_RUBY scripts/prepare_ios_project.rb
+          else
+            gem install --user-install xcodeproj --no-document
+            export GEM_HOME="$(ruby -e 'puts Gem.user_dir')"
+            export PATH="$GEM_HOME/bin:$PATH"
+            ruby scripts/prepare_ios_project.rb
+          fi
+
+      - name: Install Dependencies, Analyze & Test
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build Unsigned Release iOS App
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Unsigned IPA
+        id: package
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v2.0.0-${GITHUB_SHA::7}"
+          fi
+          IPA_NAME="Firsty-Reconstructed-${TAG}-unsigned.ipa"
+          chmod +x scripts/build_unsigned_ipa.sh
+          ./scripts/build_unsigned_ipa.sh "$IPA_NAME"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Firsty-Reconstructed-unsigned-ipa
+          path: |
+            dist/*.ipa
+            dist/*.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || github.event.inputs.publish_release == 'true'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: Firsty iOS Reconstruído (${{ steps.package.outputs.tag }})
+          files: |
+            dist/${{ steps.package.outputs.ipa_name }}
+            dist/${{ steps.package.outputs.ipa_name }}.sha256
